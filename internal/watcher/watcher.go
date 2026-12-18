@@ -1,9 +1,9 @@
 // Package watcher provides file system monitoring capabilities for the Carya
-// version control system, tracking file changes and respecting gitignore rules.
+// version control system, tracking file changes and respecting git's ignore
+// rules.
 package watcher
 
 import (
-	"bufio"
 	"io/fs"
 	"log"
 	"os"
@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"carya/internal/git"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -30,14 +32,17 @@ type TrackedPathLister interface {
 	TrackedPaths(dir string) []string
 }
 
-// Watcher monitors file system changes in a directory tree, respecting gitignore rules
-// and filtering out binary files and unwanted directories.
+// Watcher monitors file system changes in a directory tree. It tracks
+// exactly what git would: files git ignores (through any .gitignore,
+// info/exclude or core.excludesFile), nested repositories and linked
+// worktrees, .git and .carya are never watched or reported. Binary and
+// editor temp files are filtered out as well.
 type Watcher struct {
-	fsWatcher      *fsnotify.Watcher // Underlying file system watcher
-	handler        FileChangeHandler // Handler for file change events
-	stopCh         chan struct{}     // Channel to signal shutdown
-	gitignoreRules []string          // Rules for ignoring files/directories
-	watchDir       string            // Root directory being watched
+	fsWatcher *fsnotify.Watcher  // Underlying file system watcher
+	handler   FileChangeHandler  // Handler for file change events
+	stopCh    chan struct{}      // Channel to signal shutdown
+	ignores   *git.IgnoreMatcher // git's ignore rules for watchDir
+	watchDir  string             // Root directory being watched
 
 	mu   sync.Mutex      // Guards dirs (the initial walk and the event loop both add)
 	dirs map[string]bool // Directories currently watched (absolute paths)
@@ -62,8 +67,14 @@ func New(handler FileChangeHandler) (*Watcher, error) {
 // to watch, so callers can apply the same filters (see ShouldTrackRel) before
 // Start. Start calls it as well.
 func (w *Watcher) LoadRules(watchDir string) {
+	if w.ignores != nil && w.watchDir == watchDir {
+		return
+	}
+	if w.ignores != nil {
+		w.ignores.Close()
+	}
 	w.watchDir = watchDir
-	w.loadGitignoreRules()
+	w.ignores = git.NewIgnoreMatcher(watchDir)
 }
 
 // ShouldTrackRel reports whether the watcher would track the file at relPath
@@ -218,6 +229,9 @@ func (w *Watcher) Stop() {
 	if w.fsWatcher != nil {
 		w.fsWatcher.Close()
 	}
+	if w.ignores != nil {
+		w.ignores.Close()
+	}
 }
 
 // watchLoop runs in a separate goroutine and processes file system events.
@@ -242,63 +256,38 @@ func (w *Watcher) watchLoop() {
 	}
 }
 
-// loadGitignoreRules loads ignore rules from .gitignore file and adds default rules.
-func (w *Watcher) loadGitignoreRules() {
-	// Default ignore rules
-	w.gitignoreRules = []string{".git/", ".carya/", "node_modules/", ".vscode/", ".idea/"}
-
-	gitignorePath := filepath.Join(w.watchDir, ".gitignore")
-	file, err := os.Open(gitignorePath)
-	if err != nil {
-		return
-	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" && !strings.HasPrefix(line, "#") {
-			w.gitignoreRules = append(w.gitignoreRules, line)
-		}
-	}
-}
-
-// shouldIgnore determines if a path should be ignored based on gitignore rules.
+// shouldIgnore reports whether path (absolute, under the watched root) is
+// out of bounds: .git, .carya, a nested repository or linked worktree, or a
+// path git ignores. Paths inside a nested repository are only ever reached
+// through events on a directory watched before it became one, so every
+// ancestor is checked for a .git entry too.
 func (w *Watcher) shouldIgnore(path string, isDir bool) bool {
 	relPath, err := filepath.Rel(w.watchDir, path)
-	if err != nil {
+	if err != nil || relPath == "." {
 		return false
 	}
-	if relPath == ".carya" || strings.HasPrefix(relPath, ".carya"+string(filepath.Separator)) {
+	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
 		return true
 	}
-
-	for _, rule := range w.gitignoreRules {
-		if w.matchesRule(relPath, rule, isDir) {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	if slices.Contains(parts, ".git") || parts[0] == ".carya" {
+		return true
+	}
+	dir := w.watchDir
+	last := len(parts) - 1
+	if !isDir {
+		last--
+	}
+	for i := 0; i <= last; i++ {
+		dir = filepath.Join(dir, parts[i])
+		if git.IsNestedRepo(dir) {
 			return true
 		}
 	}
-	return false
-}
-
-// matchesRule checks if a path matches a specific gitignore rule.
-func (w *Watcher) matchesRule(path, rule string, isDir bool) bool {
-	// Directory-specific rules
-	if strings.HasSuffix(rule, "/") {
-		if !isDir {
-			return false
-		}
-		rule = strings.TrimSuffix(rule, "/")
+	if w.ignores == nil {
+		return false
 	}
-
-	// Simple glob or exact match
-	if matched, _ := filepath.Match(rule, path); matched {
-		return true
-	}
-
-	// Check if any part of the path matches
-	parts := strings.Split(path, "/")
-	return slices.Contains(parts, rule)
+	return w.ignores.Ignored(relPath, isDir)
 }
 
 // handleEvent processes a file system event and triggers appropriate actions.
@@ -316,6 +305,10 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 			return
 		}
 
+		if !fi.IsDir() && isIgnoreFile(event.Name) && w.ignores != nil {
+			// New rules may ignore or un-ignore anything; ask git afresh.
+			w.ignores.Reset()
+		}
 		if !fi.IsDir() && w.shouldTrackFile(event.Name) {
 			w.reportFile(event.Name)
 		}
@@ -336,12 +329,9 @@ func (w *Watcher) shouldTrackFile(path string) bool {
 
 	basename := filepath.Base(path)
 
-	// Skip temporary files created by editors
-	if strings.Contains(basename, ".tmp") ||
-		strings.HasSuffix(basename, "~") ||
-		strings.HasSuffix(basename, ".swp") ||
-		strings.HasSuffix(basename, ".swo") ||
-		strings.HasPrefix(basename, ".#") {
+	// Skip temporary files created by editors (atomic-save temps, swap
+	// files, backups), with the same rule snapshots use.
+	if git.IsEditorTempFile(basename) {
 		return false
 	}
 
@@ -353,4 +343,8 @@ func (w *Watcher) shouldTrackFile(path string) bool {
 	}
 
 	return !slices.Contains(binaryExts, ext)
+}
+
+func isIgnoreFile(path string) bool {
+	return filepath.Base(path) == ".gitignore"
 }

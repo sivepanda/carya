@@ -78,10 +78,21 @@ func WorkingStateTree(repoRoot string) (string, error) {
 		if p == "" || strings.HasSuffix(p, "/") || p == ".carya" || strings.HasPrefix(p, ".carya/") {
 			continue
 		}
+		// An editor's atomic-save temp lives for milliseconds; publishing it
+		// would only show peers a file that is about to vanish.
+		if IsEditorTempFile(p) {
+			continue
+		}
 		add = append(add, p)
 	}
+	if beforeUpdateIndex != nil {
+		beforeUpdateIndex(add)
+	}
 	if len(add) > 0 {
-		if _, err := git(strings.Join(add, "\x00")+"\x00", "update-index", "--add", "-z", "--stdin"); err != nil {
+		// A file can vanish between listing and adding it (a rename over
+		// the original, a build step's cleanup). --remove makes git skip a
+		// missing path, which is not in the index, instead of aborting.
+		if _, err := git(strings.Join(add, "\x00")+"\x00", "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
 			return "", err
 		}
 	}
@@ -92,6 +103,10 @@ func WorkingStateTree(repoRoot string) (string, error) {
 	}
 	return strings.TrimSpace(tree), nil
 }
+
+// beforeUpdateIndex, when set by a test, runs between listing untracked
+// files and adding them, where an editor's atomic save can remove one.
+var beforeUpdateIndex func(paths []string)
 
 // copyRealIndex copies the checkout's index into dst so stat information
 // lets git skip rehashing unchanged files. It reports false when the

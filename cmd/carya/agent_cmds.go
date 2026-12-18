@@ -160,25 +160,7 @@ func newSetupCmd(h harnessSetup) *cobra.Command {
 				return
 			}
 
-			s, err := agent.Bootstrap(wd, h.name)
-			if err != nil {
-				fail(err)
-			}
-			if err := harness.OptIn(wd); err != nil {
-				fail(err)
-			}
-			base, err := harness.EnsureBase(wd, setupBase)
-			if err != nil {
-				fail(err)
-			}
-			for _, pattern := range h.excludes(setupScope) {
-				if err := s.Repo.EnsureLocallyExcluded(pattern); err != nil {
-					fail(err)
-				}
-			}
-
-			carya, warning := hookCommand(setupScope)
-			changed, err := h.install(path, carya, setupScope == harness.ScopeUser)
+			s, base, changed, warning, err := installSetup(h, wd, path, setupScope, setupBase)
 			if err != nil {
 				fail(err)
 			}
@@ -206,6 +188,31 @@ func newSetupCmd(h harnessSetup) *cobra.Command {
 			fmt.Println(h.next)
 		},
 	}
+}
+
+// installSetup does what `carya setup <h>` changes on disk: the checkout's
+// Carya state under .carya, repository git config, info/exclude entries and
+// the harness file at path. None of it touches a tracked file, and only a
+// project-scope harness file is meant to be committed.
+func installSetup(h harnessSetup, wd, path, scope, baseFlag string) (s *agent.Session, base string, changed bool, warning string, err error) {
+	if s, err = agent.Bootstrap(wd, h.name); err != nil {
+		return
+	}
+	if err = harness.OptIn(wd); err != nil {
+		return
+	}
+	if base, err = harness.EnsureBase(wd, baseFlag); err != nil {
+		return
+	}
+	for _, pattern := range h.excludes(scope) {
+		if err = s.Repo.EnsureLocallyExcluded(pattern); err != nil {
+			return
+		}
+	}
+	var carya string
+	carya, warning = hookCommand(scope)
+	changed, err = h.install(path, carya, scope == harness.ScopeUser)
+	return
 }
 
 // setupTarget returns the file setup writes for h in scope, and notes to

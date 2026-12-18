@@ -98,3 +98,55 @@ func TestSetupTargetFromALinkedWorktree(t *testing.T) {
 		t.Fatalf("main checkout: got %s %q", path, notes)
 	}
 }
+
+// The README promises "Setup changes no tracked files": local-scope setup
+// must leave `git status` clean in a main checkout and in a linked worktree
+// (whose info/exclude is the main checkout's), and must not create the
+// housekeeping config carya.json.
+func TestLocalSetupChangesNoTrackedFiles(t *testing.T) {
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	main := t.TempDir()
+	run(main, "init", "-q", "-b", "trunk")
+	if err := os.WriteFile(filepath.Join(main, ".gitignore"), []byte("dist/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run(main, "add", ".gitignore")
+	run(main, "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "-m", "init")
+	wt := filepath.Join(t.TempDir(), "wt")
+	run(main, "worktree", "add", "-q", "-b", "feature", wt)
+
+	for _, dir := range []string{main, wt} {
+		for _, name := range []string{"claude", "codex", "opencode"} {
+			h := setupFor(t, name)
+			repo, err := repository.NewAt(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, _, err := setupTarget(h, harness.ScopeLocal, repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, _, err := installSetup(h, dir, path, harness.ScopeLocal, ""); err != nil {
+				t.Fatalf("setup %s in %s: %v", name, dir, err)
+			}
+		}
+		if status := run(dir, "status", "--porcelain", "--untracked-files=all", "--ignored=no"); status != "" {
+			t.Fatalf("setup changed the checkout %s:\n%s", dir, status)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "carya.json")); err == nil {
+			t.Fatalf("setup created carya.json in %s", dir)
+		}
+	}
+	if gi, _ := os.ReadFile(filepath.Join(main, ".gitignore")); string(gi) != "dist/\n" {
+		t.Fatalf(".gitignore changed: %q", gi)
+	}
+}

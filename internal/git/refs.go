@@ -431,7 +431,6 @@ func (r *RefManager) FetchCaryaRefs(remote string) error {
 		if strings.Contains(outputStr, "no match") {
 			return nil
 		}
-		log.Printf("Failed to fetch carya refs: %v, output: %s", err, outputStr)
 		return fmt.Errorf("failed to fetch carya refs: %w\nOutput: %s", err, outputStr)
 	}
 
@@ -470,7 +469,6 @@ func (r *RefManager) PushUserRef(remote, userID string) error {
 	cmd.Dir = r.repoPath
 
 	if output, err := cmd.CombinedOutput(); err != nil {
-		log.Printf("Failed to push user ref: %v, output: %s", err, output)
 		return fmt.Errorf("failed to push user ref: %w\nOutput: %s", err, output)
 	}
 

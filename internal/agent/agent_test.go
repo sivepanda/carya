@@ -251,3 +251,47 @@ func TestCommittedWorkStaysVisibleToPeers(t *testing.T) {
 		t.Fatalf("b's committed but unmerged change should be visible: %+v", changes)
 	}
 }
+
+// A brief network drop (origin unreachable for one attempt) must not fail
+// the sync: push and fetch each get one retry.
+func TestSyncRetriesOnceAfterATransientFailure(t *testing.T) {
+	isolate(t)
+	repo := newRepo(t)
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	gitRun(t, repo, "remote", "add", "origin", origin)
+	s, err := Bootstrap(repo, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waits := 0
+	saved := syncRetryWait
+	syncRetryWait = func() {
+		waits++
+		if waits == 1 {
+			// The network comes back before the retry.
+			gitRun(t, t.TempDir(), "init", "-q", "--bare", origin)
+		}
+	}
+	t.Cleanup(func() { syncRetryWait = saved })
+
+	if err := s.Sync(); err != nil {
+		t.Fatalf("sync should succeed on retry: %v", err)
+	}
+	if waits != 1 {
+		t.Fatalf("expected one retry (push failed once, fetch never), got %d", waits)
+	}
+	if out := gitRun(t, origin, "for-each-ref", "refs/carya"); !strings.Contains(out, s.UserID) {
+		t.Fatalf("state was not pushed on retry: %q", out)
+	}
+
+	// When origin stays down, the error is reported once per operation.
+	if err := os.RemoveAll(origin); err != nil {
+		t.Fatal(err)
+	}
+	waits = 1 // keep origin gone
+	err = s.Sync()
+	if err == nil || strings.Count(err.Error(), "failed to push") != 1 || strings.Count(err.Error(), "failed to fetch") != 1 {
+		t.Fatalf("expected one push and one fetch error, got %v", err)
+	}
+}

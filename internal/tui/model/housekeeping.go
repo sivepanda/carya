@@ -25,10 +25,11 @@ type Housekeeping struct {
 // It performs carya-specific repo initialization synchronously (fast),
 // then delegates the setup wizard to mycelia's primitive.
 func NewHousekeeping() Housekeeping {
-	// Carya-specific: ensure .carya directory exists and is gitignored
+	// Carya-specific: ensure .carya directory exists and is ignored through
+	// info/exclude, without touching the tracked .gitignore.
 	if repo, err := repository.New(); err == nil {
 		_ = repo.EnsureExists()
-		_ = repo.EnsureGitignore()
+		_ = repo.EnsureLocallyIgnored()
 	}
 
 	h := help.New()

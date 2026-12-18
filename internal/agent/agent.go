@@ -188,6 +188,21 @@ func (s *Session) FetchStates() error {
 	return git.NewRefManager(s.Repo.RootPath()).FetchCaryaRefs("origin")
 }
 
+// syncRetryWait runs between a failed push or fetch and its one retry. Sync
+// runs in a detached background process, so waiting costs the agent nothing
+// and rides out a brief network drop (a DNS failure, a reconnecting VPN).
+var syncRetryWait = func() { time.Sleep(3 * time.Second) }
+
+// withRetry runs op, and once more after syncRetryWait if it fails.
+func withRetry(op func() error) error {
+	err := op()
+	if err == nil {
+		return nil
+	}
+	syncRetryWait()
+	return op()
+}
+
 // Sync pushes this agent's state and fetches everyone else's.
 func (s *Session) Sync() error {
 	if ok, why := s.Sharing(); !ok {
@@ -199,12 +214,12 @@ func (s *Session) Sync() error {
 	if cfg.AutoPush {
 		if _, err := s.Snapshot(); err != nil {
 			errs = append(errs, err.Error())
-		} else if err := refs.PushUserRef("origin", s.UserID); err != nil {
+		} else if err := withRetry(func() error { return refs.PushUserRef("origin", s.UserID) }); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
 	if cfg.AutoFetch {
-		if err := refs.FetchCaryaRefs("origin"); err != nil {
+		if err := withRetry(func() error { return refs.FetchCaryaRefs("origin") }); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}

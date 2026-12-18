@@ -216,7 +216,7 @@ func sessionOverview(s *agent.Session, now time.Time) (string, error) {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("When you edit a file one of them is changing, Carya shows you their change. Run `carya check <path>` to look yourself.\n")
+	b.WriteString("Read their unfinished version of a file with `carya show <id> <file>` (`--diff` for their change against the base branch), e.g. to code against an interface they are still writing. When you edit a file one of them is changing, Carya shows you their change; `carya check <file>` looks yourself.\n")
 	return b.String(), nil
 }
 

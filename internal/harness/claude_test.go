@@ -88,6 +88,9 @@ func TestClaudeHooksWarnBeforeEditingAPeersFile(t *testing.T) {
 	if !strings.Contains(start, "shared.txt") || !strings.Contains(start, "claude-") {
 		t.Fatalf("session start should mention B's work:\n%s", start)
 	}
+	if !strings.Contains(start, "carya show <id> <file>") {
+		t.Fatalf("session start should say how to read B's unfinished files:\n%s", start)
+	}
 
 	// A goes to edit shared.txt and gets B's change as context.
 	out := hook(t, EventPreToolUse, map[string]any{

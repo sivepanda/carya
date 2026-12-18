@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"bufio"
 	"fmt"
 	"log"
 	"os"
@@ -185,52 +184,5 @@ func (r *Repository) EnsureLocallyExcluded(pattern string) error {
 	if _, err := f.WriteString(entry); err != nil {
 		return fmt.Errorf("write %s: %w", excludePath, err)
 	}
-	return nil
-}
-
-// EnsureGitignore ensures .carya/ is listed in the .gitignore file.
-func (r *Repository) EnsureGitignore() error {
-	gitignorePath := filepath.Join(r.rootPath, ".gitignore")
-	caryaEntry := ".carya/"
-
-	content := ""
-	if data, err := os.ReadFile(gitignorePath); err == nil {
-		content = string(data)
-
-		scanner := bufio.NewScanner(strings.NewReader(content))
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == caryaEntry || line == ".carya" {
-				return nil
-			}
-		}
-	}
-
-	f, err := os.OpenFile(gitignorePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		log.Printf("Failed to open .gitignore: %v", err)
-		return fmt.Errorf("failed to open .gitignore: %w", err)
-	}
-	defer f.Close()
-
-	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
-		if _, err := f.WriteString("\n"); err != nil {
-			log.Printf("Failed to write to .gitignore: %v", err)
-			return fmt.Errorf("failed to write to .gitignore: %w", err)
-		}
-	}
-
-	if len(content) == 0 {
-		if _, err := f.WriteString("# Carya directory\n"); err != nil {
-			log.Printf("Failed to write to .gitignore: %v", err)
-			return fmt.Errorf("failed to write to .gitignore: %w", err)
-		}
-	}
-
-	if _, err := f.WriteString(caryaEntry + "\n"); err != nil {
-		log.Printf("Failed to write to .gitignore: %v", err)
-		return fmt.Errorf("failed to write to .gitignore: %w", err)
-	}
-
 	return nil
 }

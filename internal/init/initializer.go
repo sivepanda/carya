@@ -62,8 +62,9 @@ func (i *Initializer) Initialize() error {
 		return fmt.Errorf("failed to create repository: %w", err)
 	}
 
-	// Ensure .carya/ is in .gitignore (non-fatal)
-	_ = i.repo.EnsureGitignore()
+	// Keep .carya/ out of git through info/exclude, never by editing the
+	// tracked .gitignore (non-fatal).
+	_ = i.repo.EnsureLocallyIgnored()
 
 	shadow := git.NewShadowRepo(i.repo.CaryaPath(), i.repo.RootPath())
 	if err := shadow.Initialize(); err != nil {

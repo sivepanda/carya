@@ -9,7 +9,8 @@ import (
 // WorkingTreeChanges lists the paths whose working-tree state differs from
 // HEAD: modified, added and deleted tracked files, plus untracked files that
 // are not ignored. In a repository without commits, every tracked and
-// untracked file is listed.
+// untracked file is listed. Nested repositories and linked worktrees inside
+// the checkout, and .carya, are never listed.
 func WorkingTreeChanges(repoRoot string) ([]string, error) {
 	tracked := []string{"diff", "--name-only", "-z", "--no-renames", "HEAD", "--"}
 	verify := exec.Command("git", "rev-parse", "--verify", "-q", "HEAD")
@@ -29,7 +30,12 @@ func WorkingTreeChanges(repoRoot string) ([]string, error) {
 			return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 		}
 		for p := range strings.SplitSeq(string(output), "\x00") {
-			if p != "" && !seen[p] {
+			// ls-files reports a nested repository as its directory with a
+			// trailing slash instead of descending into it.
+			if p == "" || strings.HasSuffix(p, "/") || p == ".carya" || strings.HasPrefix(p, ".carya/") {
+				continue
+			}
+			if !seen[p] {
 				seen[p] = true
 				paths = append(paths, p)
 			}

@@ -183,10 +183,14 @@ var daemonCmd = &cobra.Command{
 					log.Println("Shutting down Carya daemon...")
 					engineFeature.Engine().FlushAll()
 					if teamCfg.AutoPublish {
+						var err error
 						if teamCfg.AutoPush {
-							engineFeature.Engine().PublishAndPushState("origin")
+							err = engineFeature.Engine().PublishAndPushState("origin")
 						} else {
-							engineFeature.Engine().PublishState()
+							err = engineFeature.Engine().PublishState()
+						}
+						if err != nil {
+							log.Printf("Publish on shutdown: %v", err)
 						}
 					}
 					return

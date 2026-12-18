@@ -130,3 +130,48 @@ func TestWorkingStateTreeSeesSameSecondSameSizeEdits(t *testing.T) {
 		t.Fatalf("snapshot missed the edit: tracked.txt = %q", got)
 	}
 }
+
+// Editors save atomically: write <file>.tmp.<pid>.<hex>, then rename it over
+// the original. A temp file listed as untracked can be gone by the time it
+// is added, which used to fail the whole snapshot (and so `sync-states`)
+// with "does not exist and --remove not passed".
+func TestWorkingStateTreeSurvivesAtomicSaveRace(t *testing.T) {
+	repo := createMainRepo(t)
+	target := filepath.Join(repo, "tracked.txt")
+	tmp := target + ".tmp.1015418.9759a049fee9"
+	other := filepath.Join(repo, "new.txt")
+	for path, content := range map[string]string{tmp: "saved\n", other: "new\n"} {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var listed []string
+	beforeUpdateIndex = func(paths []string) {
+		listed = append([]string(nil), paths...)
+		// The editor finishes its save: the temp file is renamed away. A
+		// second untracked file vanishes too, without any temp-like name.
+		if err := os.Rename(tmp, target); err != nil {
+			t.Error(err)
+		}
+		if err := os.Remove(other); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeUpdateIndex = nil })
+
+	tree, err := WorkingStateTree(repo)
+	if err != nil {
+		t.Fatalf("a file that vanished mid-snapshot must not fail it: %v", err)
+	}
+	got := lsTree(t, repo, tree)
+	for path := range got {
+		if strings.Contains(path, ".tmp.") || path == "new.txt" {
+			t.Errorf("state should not contain %s", path)
+		}
+	}
+	for _, p := range listed {
+		if strings.Contains(p, ".tmp.") {
+			t.Errorf("an editor's atomic-save temp file should not even be listed: %s", p)
+		}
+	}
+}
